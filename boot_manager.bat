@@ -12,7 +12,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $configPath = Join-Path $env:SCRIPT_DIR 'config.json'
 
 if (-not (Test-Path -LiteralPath $configPath)) {
-    Write-Host "config.json not found. Please run abrir_configurador.bat first." -ForegroundColor Yellow
+    Write-Host "config.json not found. Please run open_configurator.bat first." -ForegroundColor Yellow
     Start-Sleep -Seconds 4
     exit 0
 }

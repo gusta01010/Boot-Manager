@@ -4,7 +4,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $script:BaseDir    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:ConfigPath = Join-Path $script:BaseDir 'config.json'
 $script:BackupPath = Join-Path $script:BaseDir 'backup_original.json'
-$script:BootBat    = Join-Path $script:BaseDir 'gerenciador_boot.bat'
+$script:BootBat    = Join-Path $script:BaseDir 'boot_manager.bat'
 $script:TaskName   = 'CustomBootManager'
 
 # .NET classes for reliable WPF DataGrid binding
@@ -139,7 +139,7 @@ function Load-WindowsData {
     foreach ($sf in $startupFolders) {
         if ([string]::IsNullOrEmpty($sf.Dir) -or (-not (Test-Path -LiteralPath $sf.Dir))) { continue }
         Get-ChildItem -LiteralPath $sf.Dir -File | Where-Object { $_.Extension -in @('.lnk','.exe','.bat','.cmd') } | ForEach-Object {
-            if ($_.Name -like '*gerenciador_boot*') { return }
+            if ($_.Name -like '*boot_manager*' -or $_.Name -like '*gerenciador_boot*') { return }
             $item = [AppItem]::new()
             $item.Selected     = $false
             $item.IsEditable   = $true
@@ -657,10 +657,10 @@ function Save-ConfigFile {
                                 <StackPanel>
                                     <TextBlock Text="1. Take Control of Startup (Recommended)" FontSize="15" FontWeight="Bold" Margin="0,0,0,6"/>
                                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,12"
-                                               Text="Automatically creates an intact backup of Windows, locks the 'Windows' profile as the original snapshot, disables managed startup apps natively (including Microsoft Store apps), sets managed auto-start services to Manual, and registers gerenciador_boot.bat to run at logon."/>
+                                               Text="Automatically creates an intact backup of Windows, locks the 'Windows' profile as the original snapshot, disables managed startup apps natively (including Microsoft Store apps), sets managed auto-start services to Manual, and registers boot_manager.bat to run at logon."/>
                                     <StackPanel Orientation="Horizontal">
                                         <Button x:Name="btnApplyWindows" Content="Apply and Install at Boot" Background="#16A34A" Foreground="#FFFFFF" BorderThickness="0" Margin="0,0,10,0"/>
-                                        <Button x:Name="btnTestBat" Content="Test gerenciador_boot.bat"/>
+                                        <Button x:Name="btnTestBat" Content="Test boot_manager.bat"/>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -981,7 +981,7 @@ $btnCreateBackup.Add_Click({
 
 $btnApplyWindows.Add_Click({
     if (-not $isAdmin) {
-        [System.Windows.MessageBox]::Show('Please launch via abrir_configurador.bat as Administrator to apply changes.', 'Permission Required') | Out-Null
+        [System.Windows.MessageBox]::Show('Please launch via open_configurator.bat as Administrator to apply changes.', 'Permission Required') | Out-Null
         return
     }
     Commit-CurrentProfile
@@ -1029,7 +1029,7 @@ $btnApplyWindows.Add_Click({
         }
     }
 
-    # 6. Register gerenciador_boot.bat in Task Scheduler (elevated, battery-enabled)
+    # 6. Register boot_manager.bat in Task Scheduler (elevated, battery-enabled)
     if (Test-Path -LiteralPath $script:BootBat) {
         Unregister-ScheduledTask -TaskName 'GerenciadorBootPersonalizado' -Confirm:$false -ErrorAction SilentlyContinue
         $action    = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$($script:BootBat)`""
@@ -1038,13 +1038,13 @@ $btnApplyWindows.Add_Click({
         $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 0)
         Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     } else {
-        [System.Windows.MessageBox]::Show("gerenciador_boot.bat not found in $($script:BaseDir).", 'Warning') | Out-Null
+        [System.Windows.MessageBox]::Show("boot_manager.bat not found in $($script:BaseDir).", 'Warning') | Out-Null
     }
 
     Refresh-ProfileList $script:ActiveProfIdx
     Update-BackupLabel
-    $txtStatus.Text = 'Applied! Backup created, Windows profile locked, and gerenciador_boot.bat installed at logon.'
-    [System.Windows.MessageBox]::Show("Installation complete!`n- Original backup saved`n- 'Windows' profile [Locked]`n- gerenciador_boot.bat active on next logon", 'Done') | Out-Null
+    $txtStatus.Text = 'Applied! Backup created, Windows profile locked, and boot_manager.bat installed at logon.'
+    [System.Windows.MessageBox]::Show("Installation complete!`n- Original backup saved`n- 'Windows' profile [Locked]`n- boot_manager.bat active on next logon", 'Done') | Out-Null
 })
 
 $btnRestoreBackup.Add_Click({
@@ -1095,7 +1095,7 @@ $btnTestBat.Add_Click({
     if (Test-Path -LiteralPath $script:BootBat) {
         Start-Process cmd.exe -ArgumentList "/c `"$($script:BootBat)`""
     } else {
-        [System.Windows.MessageBox]::Show("Save gerenciador_boot.bat in $($script:BaseDir) first.", 'Notice') | Out-Null
+        [System.Windows.MessageBox]::Show("Save boot_manager.bat in $($script:BaseDir) first.", 'Notice') | Out-Null
     }
 })
 

@@ -1,7 +1,7 @@
 @echo off
-set "PS1_PATH=%~dp0configurador_gui.ps1"
+set "PS1_PATH=%~dp0configurator_gui.ps1"
 if not exist "%PS1_PATH%" (
-    echo Error: configurador_gui.ps1 not found in %~dp0
+    echo Error: configurator_gui.ps1 not found in %~dp0
     pause
     exit /b 1
 )

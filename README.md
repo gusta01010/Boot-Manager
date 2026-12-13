@@ -15,21 +15,21 @@ A lightweight, native Windows 11 startup and service manager built entirely with
 
 | File | Purpose | When It Runs |
 | --- | --- | --- |
-| `abrir_configurador.bat` | Elevates via UAC and launches the GUI without leaving a console window behind | Only when configuring |
-| `configurador_gui.ps1` | WPF configuration UI (profiles, startup apps, services, backup/restore, theme) | Only when configuring |
-| `gerenciador_boot.bat` | Lightweight boot menu that reads `config.json`, runs the countdown, and launches the selected profile | At Windows logon |
+| `open_configurator.bat` | Elevates via UAC and launches the GUI without leaving a console window behind | Only when configuring |
+| `configurator_gui.ps1` | WPF configuration UI (profiles, startup apps, services, backup/restore, theme) | Only when configuring |
+| `boot_manager.bat` | Lightweight boot menu that reads `config.json`, runs the countdown, and launches the selected profile | At Windows logon |
 | `config.json` *(auto-generated)* | Stores profiles, default profile, countdown, and theme (ignored by Git) | Managed by the GUI |
 | `backup_original.json` *(auto-generated)* | Stores the original Registry and Service states for full restoration (ignored by Git) | Managed by the GUI |
 
 ## Getting Started
 
 1. Clone or download this repository into a permanent folder (e.g., `C:\Scripts\BootManager\`).
-2. Double-click **`abrir_configurador.bat`** and accept the Administrator (UAC) prompt.
+2. Double-click **`open_configurator.bat`** and accept the Administrator (UAC) prompt.
 3. Review or customize your startup profiles (`Windows`, `Light`, `Moderate`, `Aggressive`, or create your own).
 4. Open the **Apply to Windows & Backup** tab and click **Apply and Install at Boot**.
-   - This creates `backup_original.json`, locks the `Windows` profile as an intact snapshot, disables managed apps in Windows' native autorun, sets managed auto-start services to `Manual`, and registers `gerenciador_boot.bat` in Windows Task Scheduler (with highest privileges and battery support).
-5. Use **Test gerenciador_boot.bat** to preview the boot menu right away, or restart/sign out to see it at logon.
+   - This creates `backup_original.json`, locks the `Windows` profile as an intact snapshot, disables managed apps in Windows' native autorun, sets managed auto-start services to `Manual`, and registers `boot_manager.bat` in Windows Task Scheduler (with highest privileges and battery support).
+5. Use **Test boot_manager.bat** to preview the boot menu right away, or restart/sign out to see it at logon.
 
 ## Restoring Original Settings
 
-Open **`abrir_configurador.bat`**, go to **Apply to Windows & Backup**, and click **Restore Original & Uninstall**. All startup entries and service startup types are restored from `backup_original.json`, and the Task Scheduler entry is removed.
+Open **`open_configurator.bat`**, go to **Apply to Windows & Backup**, and click **Restore Original & Uninstall**. All startup entries and service startup types are restored from `backup_original.json`, and the Task Scheduler entry is removed.
