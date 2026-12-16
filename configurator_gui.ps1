@@ -11,6 +11,7 @@ $script:TaskName   = 'CustomBootManager'
 class AppItem {
     [bool]$Selected
     [bool]$IsEditable
+    [bool]$IsNativeActive
     [string]$Name
     [string]$Scope
     [string]$WindowsState
@@ -27,10 +28,11 @@ class ServiceItem {
     [string]$State
 }
 
-$script:AppsList      = New-Object 'System.Collections.ObjectModel.ObservableCollection[AppItem]'
-$script:ServicesList  = New-Object 'System.Collections.ObjectModel.ObservableCollection[ServiceItem]'
-$script:UpdatingUI    = $false
-$script:ActiveProfIdx = 0
+$script:AppsList        = New-Object 'System.Collections.ObjectModel.ObservableCollection[AppItem]'
+$script:ServicesList    = New-Object 'System.Collections.ObjectModel.ObservableCollection[ServiceItem]'
+$script:UpdatingUI      = $false
+$script:ActiveProfIdx   = 0
+$script:BannerDismissed = $false
 
 # ------------------------------------------------------------------
 # PROTECTION FILTERS (Core Windows Security & Essential Drivers)
@@ -74,12 +76,11 @@ function Matches-Any($text, $patterns) {
     return $false
 }
 
-function Get-ApprovedState($regPath, $valName) {
-    if (-not (Test-Path -LiteralPath $regPath)) { return 'Enabled' }
+function Test-ApprovedEnabled($regPath, $valName) {
+    if (-not (Test-Path -LiteralPath $regPath)) { return $true }
     $bytes = (Get-ItemProperty -LiteralPath $regPath -Name $valName -ErrorAction SilentlyContinue).$valName
-    if ($null -eq $bytes -or $bytes.Length -eq 0) { return 'Enabled' }
-    if (($bytes[0] % 2) -eq 1) { return 'Disabled' }
-    return 'Enabled'
+    if ($null -eq $bytes -or $bytes.Length -eq 0) { return $true }
+    return (($bytes[0] % 2) -eq 0)
 }
 
 function Set-ApprovedState($regPath, $valName, [bool]$enable) {
@@ -119,14 +120,16 @@ function Load-WindowsData {
             if (Matches-Any $name $script:ProtectedApps) { continue }
             $cmd = (Get-ItemProperty -LiteralPath $src.Path -Name $name).$name
             if ([string]::IsNullOrWhiteSpace($cmd)) { continue }
+            $isNative = Test-ApprovedEnabled $src.Approved $name
             $item = [AppItem]::new()
-            $item.Selected     = $false
-            $item.IsEditable   = $true
-            $item.Name         = $name
-            $item.Scope        = $src.Scope
-            $item.WindowsState = Get-ApprovedState $src.Approved $name
-            $item.Command      = $cmd
-            $item.ApprovedPath = $src.Approved
+            $item.Selected       = $false
+            $item.IsEditable     = $true
+            $item.IsNativeActive = $isNative
+            $item.Name           = $name
+            $item.Scope          = $src.Scope
+            $item.WindowsState   = if ($isNative) { 'Windows (Always Runs)' } else { 'Disabled' }
+            $item.Command        = $cmd
+            $item.ApprovedPath   = $src.Approved
             $script:AppsList.Add($item)
         }
     }
@@ -140,14 +143,16 @@ function Load-WindowsData {
         if ([string]::IsNullOrEmpty($sf.Dir) -or (-not (Test-Path -LiteralPath $sf.Dir))) { continue }
         Get-ChildItem -LiteralPath $sf.Dir -File | Where-Object { $_.Extension -in @('.lnk','.exe','.bat','.cmd') } | ForEach-Object {
             if ($_.Name -like '*boot_manager*' -or $_.Name -like '*gerenciador_boot*') { return }
+            $isNative = Test-ApprovedEnabled $sf.Approved $_.Name
             $item = [AppItem]::new()
-            $item.Selected     = $false
-            $item.IsEditable   = $true
-            $item.Name         = $_.Name
-            $item.Scope        = $sf.Scope
-            $item.WindowsState = Get-ApprovedState $sf.Approved $_.Name
-            $item.Command      = "`"$($_.FullName)`""
-            $item.ApprovedPath = $sf.Approved
+            $item.Selected       = $false
+            $item.IsEditable     = $true
+            $item.IsNativeActive = $isNative
+            $item.Name           = $_.Name
+            $item.Scope          = $sf.Scope
+            $item.WindowsState   = if ($isNative) { 'Windows (Always Runs)' } else { 'Disabled' }
+            $item.Command        = "`"$($_.FullName)`""
+            $item.ApprovedPath   = $sf.Approved
             $script:AppsList.Add($item)
         }
     }
@@ -203,16 +208,17 @@ function Load-WindowsData {
                 if ($usedNames -contains $finalName) { $finalName = "$dispName ($taskId)" }
                 $usedNames += $finalName
 
-                $stateLabel = if ([int]$props.State -in @(2, 4)) { 'Enabled' } else { 'Disabled' }
+                $isNative = ([int]$props.State -in @(2, 4))
 
                 $item = [AppItem]::new()
-                $item.Selected     = $false
-                $item.IsEditable   = $true
-                $item.Name         = $finalName
-                $item.Scope        = 'Store'
-                $item.WindowsState = $stateLabel
-                $item.Command      = "explorer.exe shell:AppsFolder\$aumid"
-                $item.ApprovedPath = $taskRegPath
+                $item.Selected       = $false
+                $item.IsEditable     = $true
+                $item.IsNativeActive = $isNative
+                $item.Name           = $finalName
+                $item.Scope          = 'Store'
+                $item.WindowsState   = if ($isNative) { 'Windows (Always Runs)' } else { 'Disabled' }
+                $item.Command        = "explorer.exe shell:AppsFolder\$aumid"
+                $item.ApprovedPath   = $taskRegPath
                 $script:AppsList.Add($item)
             }
         }
@@ -268,13 +274,14 @@ function Merge-CustomApps {
         foreach ($a in @($prof.Apps)) {
             if ($a.Scope -eq 'Custom' -and ($existing -notcontains $a.Name)) {
                 $item = [AppItem]::new()
-                $item.Selected     = $false
-                $item.IsEditable   = $true
-                $item.Name         = $a.Name
-                $item.Scope        = 'Custom'
-                $item.WindowsState = 'Custom'
-                $item.Command      = $a.Command
-                $item.ApprovedPath = ''
+                $item.Selected       = $false
+                $item.IsEditable     = $true
+                $item.IsNativeActive = $false
+                $item.Name           = $a.Name
+                $item.Scope          = 'Custom'
+                $item.WindowsState   = 'Custom Shortcut'
+                $item.Command        = $a.Command
+                $item.ApprovedPath   = ''
                 $script:AppsList.Add($item)
                 $existing += $a.Name
             }
@@ -286,7 +293,7 @@ function Merge-CustomApps {
 # PRESET PROFILES, CONFIGURATION & SAFE BACKUP
 # ------------------------------------------------------------------
 function Build-PresetProfiles {
-    $enabledApps  = @($script:AppsList | Where-Object { $_.WindowsState -eq 'Enabled' })
+    $enabledApps  = @($script:AppsList | Where-Object { $_.IsNativeActive })
     $autoServices = @($script:ServicesList | Where-Object { $_.StartMode -eq 'Auto' })
 
     $toAppObj = {
@@ -338,47 +345,95 @@ function Build-PresetProfiles {
     return @($pWindows, $pLight, $pModerate, $pAggressive)
 }
 
-function Ensure-Backup([bool]$force = $false) {
-    if ((Test-Path -LiteralPath $script:BackupPath) -and (-not $force)) { return $false }
-
-    $bApps = @()
-    foreach ($a in $script:AppsList) {
-        if ($a.Scope -eq 'Custom') { continue }
-        $bytes = $null
-        $state = $null
-        if ($a.Scope -eq 'Store') {
-            if (Test-Path -LiteralPath $a.ApprovedPath) {
-                $rawState = (Get-ItemProperty -LiteralPath $a.ApprovedPath -Name 'State' -ErrorAction SilentlyContinue).State
-                if ($null -ne $rawState) { $state = [int]$rawState }
-            }
-        } else {
-            if (Test-Path -LiteralPath $a.ApprovedPath) {
-                $raw = (Get-ItemProperty -LiteralPath $a.ApprovedPath -Name $a.Name -ErrorAction SilentlyContinue).($a.Name)
-                if ($null -ne $raw) { $bytes = [int[]]$raw }
-            }
+function New-AppBackupEntry($app) {
+    $bytes = $null
+    $state = $null
+    if ($app.Scope -eq 'Store') {
+        if (Test-Path -LiteralPath $app.ApprovedPath) {
+            $rawState = (Get-ItemProperty -LiteralPath $app.ApprovedPath -Name 'State' -ErrorAction SilentlyContinue).State
+            if ($null -ne $rawState) { $state = [int]$rawState }
         }
-        $bApps += [PSCustomObject]@{
-            Name          = $a.Name
-            Scope         = $a.Scope
-            ApprovedPath  = $a.ApprovedPath
-            OriginalBytes = $bytes
-            OriginalState = $state
+    } else {
+        if (Test-Path -LiteralPath $app.ApprovedPath) {
+            $raw = (Get-ItemProperty -LiteralPath $app.ApprovedPath -Name $app.Name -ErrorAction SilentlyContinue).($app.Name)
+            if ($null -ne $raw) { $bytes = [int[]]$raw }
         }
     }
+    return [PSCustomObject]@{
+        Name          = $app.Name
+        Scope         = $app.Scope
+        ApprovedPath  = $app.ApprovedPath
+        OriginalBytes = $bytes
+        OriginalState = $state
+    }
+}
 
-    $bServs = @()
+function Ensure-Backup([bool]$force = $false) {
+    $bApps  = New-Object System.Collections.ArrayList
+    $bServs = New-Object System.Collections.ArrayList
+
+    if ((Test-Path -LiteralPath $script:BackupPath) -and (-not $force)) {
+        $existing = Get-Content -LiteralPath $script:BackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $appKeys = @{}
+        $srvKeys = @{}
+        foreach ($ea in @($existing.Apps)) {
+            [void]$bApps.Add($ea)
+            $appKeys["$($ea.Scope)|$($ea.Name)"] = $true
+        }
+        foreach ($es in @($existing.Services)) {
+            [void]$bServs.Add($es)
+            $srvKeys[$es.Name] = $true
+        }
+
+        $changed = $false
+        foreach ($a in $script:AppsList) {
+            if ($a.Scope -eq 'Custom') { continue }
+            $key = "$($a.Scope)|$($a.Name)"
+            if (-not $appKeys.ContainsKey($key)) {
+                [void]$bApps.Add((New-AppBackupEntry $a))
+                $appKeys[$key] = $true
+                $changed = $true
+            }
+        }
+        foreach ($s in $script:ServicesList) {
+            if (-not $srvKeys.ContainsKey($s.Name)) {
+                [void]$bServs.Add([PSCustomObject]@{
+                    Name              = $s.Name
+                    DisplayName       = $s.DisplayName
+                    OriginalStartType = (Map-StartType $s.StartMode)
+                })
+                $srvKeys[$s.Name] = $true
+                $changed = $true
+            }
+        }
+        if (-not $changed) { return $false }
+
+        $backup = [PSCustomObject]@{
+            CreatedAt = if ($existing.CreatedAt) { $existing.CreatedAt } else { (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
+            UpdatedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+            Apps      = @($bApps)
+            Services  = @($bServs)
+        }
+        $backup | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $script:BackupPath -Encoding UTF8
+        return $true
+    }
+
+    foreach ($a in $script:AppsList) {
+        if ($a.Scope -eq 'Custom') { continue }
+        [void]$bApps.Add((New-AppBackupEntry $a))
+    }
     foreach ($s in $script:ServicesList) {
-        $bServs += [PSCustomObject]@{
+        [void]$bServs.Add([PSCustomObject]@{
             Name              = $s.Name
             DisplayName       = $s.DisplayName
             OriginalStartType = (Map-StartType $s.StartMode)
-        }
+        })
     }
 
     $backup = [PSCustomObject]@{
         CreatedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-        Apps      = $bApps
-        Services  = $bServs
+        Apps      = @($bApps)
+        Services  = @($bServs)
     }
     $backup | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $script:BackupPath -Encoding UTF8
     return $true
@@ -585,8 +640,20 @@ function Save-ConfigFile {
                 </DockPanel>
             </Border>
 
-            <!-- Main Tabs -->
-            <Grid Grid.Column="1" Margin="14,10,14,10">
+            <!-- Main Area: New Items Banner + Tabs -->
+            <DockPanel Grid.Column="1" Margin="14,10,14,10">
+                <Border x:Name="pnlNewItemsBanner" DockPanel.Dock="Top" Visibility="Collapsed"
+                        Background="{DynamicResource CardBrush}" BorderBrush="#F59E0B" BorderThickness="1"
+                        CornerRadius="6" Padding="10,8" Margin="0,0,0,8">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                            <Button x:Name="btnBannerManage" Content="Add to Profile" Background="#2563EB" Foreground="#FFFFFF" BorderThickness="0" Padding="10,4" Margin="0,0,6,0"/>
+                            <Button x:Name="btnBannerBlock" Content="Block Everywhere" Padding="10,4" Margin="0,0,6,0"/>
+                            <Button x:Name="btnBannerDismiss" Content="Dismiss" Padding="8,4"/>
+                        </StackPanel>
+                        <TextBlock x:Name="txtNewItemsBanner" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" FontWeight="SemiBold"/>
+                    </DockPanel>
+                </Border>
                 <TabControl Background="Transparent" BorderThickness="0">
                     <!-- TAB 1: APPS -->
                     <TabItem Header="Startup Programs">
@@ -610,7 +677,7 @@ function Save-ConfigFile {
                                     </DataGridTemplateColumn>
                                     <DataGridTextColumn Header="Program" Binding="{Binding Name}" Width="185" IsReadOnly="True"/>
                                     <DataGridTextColumn Header="Source" Binding="{Binding Scope}" Width="75" IsReadOnly="True"/>
-                                    <DataGridTextColumn Header="Windows State" Binding="{Binding WindowsState}" Width="100" IsReadOnly="True"/>
+                                    <DataGridTextColumn Header="Startup Control" Binding="{Binding WindowsState}" Width="155" IsReadOnly="True"/>
                                     <DataGridTextColumn Header="Command" Binding="{Binding Command}" Width="*" IsReadOnly="True"/>
                                 </DataGrid.Columns>
                             </DataGrid>
@@ -678,7 +745,7 @@ function Save-ConfigFile {
                         </StackPanel>
                     </TabItem>
                 </TabControl>
-            </Grid>
+            </DockPanel>
         </Grid>
 
         <!-- Status Bar -->
@@ -715,6 +782,11 @@ $txtBackupStatus    = $window.FindName('txtBackupStatus')
 $btnCreateBackup    = $window.FindName('btnCreateBackup')
 $btnRestoreBackup   = $window.FindName('btnRestoreBackup')
 $txtStatus          = $window.FindName('txtStatus')
+$pnlNewItemsBanner  = $window.FindName('pnlNewItemsBanner')
+$txtNewItemsBanner  = $window.FindName('txtNewItemsBanner')
+$btnBannerManage    = $window.FindName('btnBannerManage')
+$btnBannerBlock     = $window.FindName('btnBannerBlock')
+$btnBannerDismiss   = $window.FindName('btnBannerDismiss')
 
 function New-Brush($hex) {
     $c = [System.Windows.Media.ColorConverter]::ConvertFromString($hex)
@@ -748,6 +820,105 @@ function Apply-Theme($theme) {
         $btnTheme.Content = 'Light Theme'
     }
     $script:Config.Theme = $theme
+}
+
+function Disable-NativeApp($app) {
+    if ($app.Scope -eq 'Custom' -or (-not $app.IsNativeActive)) { return $false }
+    if ($app.Scope -eq 'Store') {
+        Set-ItemProperty -LiteralPath $app.ApprovedPath -Name 'State' -Value 1 -Type DWord -Force
+    } else {
+        Set-ApprovedState $app.ApprovedPath $app.Name $false
+    }
+    $app.IsNativeActive = $false
+    return $true
+}
+
+function Update-AppControlLabels {
+    $managedNames = @{}
+    foreach ($p in $script:Config.Profiles) {
+        foreach ($a in @($p.Apps)) { $managedNames[$a.Name] = $true }
+    }
+    foreach ($a in $script:AppsList) {
+        if ($a.Scope -eq 'Custom') {
+            $a.WindowsState = 'Custom Shortcut'
+        } elseif ($a.IsNativeActive) {
+            $a.WindowsState = 'Windows (Always Runs)'
+        } elseif ($managedNames.ContainsKey($a.Name)) {
+            $a.WindowsState = 'Boot Manager'
+        } else {
+            $a.WindowsState = 'Disabled'
+        }
+    }
+}
+
+function Update-ActionUI {
+    $btnSave.Content = if ($script:Config.BootInstalled) { 'Save & Apply' } else { 'Save Config' }
+}
+
+function Refresh-NewItemsBanner {
+    if ((-not $script:Config.BootInstalled) -or $script:BannerDismissed) {
+        $pnlNewItemsBanner.Visibility = 'Collapsed'
+        return
+    }
+    $activeNative = @($script:AppsList | Where-Object { $_.Scope -ne 'Custom' -and $_.IsNativeActive })
+    if ($activeNative.Count -eq 0) {
+        $pnlNewItemsBanner.Visibility = 'Collapsed'
+        return
+    }
+    $names = @($activeNative | Select-Object -First 3 | ForEach-Object { $_.Name })
+    $preview = $names -join ', '
+    if ($activeNative.Count -gt 3) { $preview += " (+$($activeNative.Count - 3) more)" }
+    $txtNewItemsBanner.Text = "$($activeNative.Count) Windows startup app(s) still launch natively (even in Clean mode): $preview"
+    $pnlNewItemsBanner.Visibility = 'Visible'
+}
+
+function Sync-WindowsState([bool]$registerTask = $false) {
+    # 1. Incremental backup before modifying any Windows entry
+    Ensure-Backup $false | Out-Null
+
+    # 2. Collect all apps and services managed across profiles
+    $managedApps = @{}
+    $managedSrvs = @{}
+    foreach ($p in $script:Config.Profiles) {
+        foreach ($a in @($p.Apps))     { $managedApps[$a.Name] = $true }
+        foreach ($s in @($p.Services)) { $managedSrvs[$s] = $true }
+    }
+
+    # 3. Disable managed apps in Windows native autorun (Classic + Store/MSIX)
+    foreach ($a in $script:AppsList) {
+        if ($managedApps.ContainsKey($a.Name)) {
+            Disable-NativeApp $a | Out-Null
+        }
+    }
+
+    # 4. Set managed auto-start services to Manual
+    foreach ($s in $script:ServicesList) {
+        if ($s.StartMode -eq 'Auto' -and $managedSrvs.ContainsKey($s.Name)) {
+            Set-Service -Name $s.Name -StartupType Manual -ErrorAction SilentlyContinue
+            $s.StartMode = 'Manual'
+        }
+    }
+
+    # 5. Register boot_manager.bat in Task Scheduler when requested
+    if ($registerTask) {
+        if (Test-Path -LiteralPath $script:BootBat) {
+            Unregister-ScheduledTask -TaskName 'GerenciadorBootPersonalizado' -Confirm:$false -ErrorAction SilentlyContinue
+            $action    = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$($script:BootBat)`""
+            $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+            $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+            $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 0)
+            Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+        } else {
+            [System.Windows.MessageBox]::Show("boot_manager.bat not found in $($script:BaseDir).", 'Warning') | Out-Null
+        }
+    }
+
+    Update-AppControlLabels
+    $dgApps.Items.Refresh()
+    $dgServices.Items.Refresh()
+    Update-BackupLabel
+    Update-ActionUI
+    Refresh-NewItemsBanner
 }
 
 function Update-BackupLabel {
@@ -839,12 +1010,15 @@ Load-WindowsData
 Load-Config
 Merge-CustomApps
 
+Update-AppControlLabels
 $dgApps.ItemsSource     = $script:AppsList
 $dgServices.ItemsSource = $script:ServicesList
 $txtTimeout.Text        = "$($script:Config.TimeoutSeconds)"
 Apply-Theme $script:Config.Theme
 Refresh-ProfileList 0
 Update-BackupLabel
+Update-ActionUI
+Refresh-NewItemsBanner
 
 # ------------------------------------------------------------------
 # BUTTON EVENTS
@@ -870,7 +1044,66 @@ $btnSave.Add_Click({
         $script:Config.TimeoutSeconds = $t
     }
     Save-ConfigFile
-    $txtStatus.Text = 'Settings saved to config.json.'
+    if ($script:Config.BootInstalled) {
+        if ($isAdmin) {
+            Sync-WindowsState $false
+            $txtStatus.Text = 'Saved to config.json and synced with Windows.'
+        } else {
+            Update-AppControlLabels
+            $dgApps.Items.Refresh()
+            Refresh-NewItemsBanner
+            $txtStatus.Text = 'Saved to config.json (run as Admin to sync Windows changes).'
+        }
+    } else {
+        Update-AppControlLabels
+        $dgApps.Items.Refresh()
+        $txtStatus.Text = 'Settings saved to config.json.'
+    }
+})
+
+$btnBannerManage.Add_Click({
+    $prof = $script:Config.Profiles[$script:ActiveProfIdx]
+    if ($prof.Locked) {
+        [System.Windows.MessageBox]::Show("The 'Windows' profile is locked. Select an editable profile (e.g., Light) first, or click 'Block Everywhere'.", 'Profile Locked') | Out-Null
+        return
+    }
+    if (-not $isAdmin) {
+        [System.Windows.MessageBox]::Show('Please launch via open_configurator.bat as Administrator to modify Windows startup.', 'Permission Required') | Out-Null
+        return
+    }
+    $count = 0
+    foreach ($a in $script:AppsList) {
+        if ($a.Scope -ne 'Custom' -and $a.IsNativeActive) {
+            $a.Selected = $true
+            $count++
+        }
+    }
+    Commit-CurrentProfile
+    Save-ConfigFile
+    Sync-WindowsState $false
+    $txtStatus.Text = "Added $count app(s) to '$($prof.Name)' and moved them under Boot Manager control."
+})
+
+$btnBannerBlock.Add_Click({
+    if (-not $isAdmin) {
+        [System.Windows.MessageBox]::Show('Please launch via open_configurator.bat as Administrator to modify Windows startup.', 'Permission Required') | Out-Null
+        return
+    }
+    Ensure-Backup $false | Out-Null
+    $count = 0
+    foreach ($a in $script:AppsList) {
+        if (Disable-NativeApp $a) { $count++ }
+    }
+    Update-AppControlLabels
+    $dgApps.Items.Refresh()
+    Update-BackupLabel
+    Refresh-NewItemsBanner
+    $txtStatus.Text = "Blocked $count app(s) from launching natively in Windows."
+})
+
+$btnBannerDismiss.Add_Click({
+    $script:BannerDismissed = $true
+    $pnlNewItemsBanner.Visibility = 'Collapsed'
 })
 
 $btnNewProfile.Add_Click({
@@ -922,13 +1155,14 @@ $btnAddApp.Add_Click({
     if ($dlg.ShowDialog() -eq $true) {
         $name = [System.IO.Path]::GetFileNameWithoutExtension($dlg.FileName)
         $item = [AppItem]::new()
-        $item.Selected     = $true
-        $item.IsEditable   = $true
-        $item.Name         = $name
-        $item.Scope        = 'Custom'
-        $item.WindowsState = 'Custom'
-        $item.Command      = "`"$($dlg.FileName)`""
-        $item.ApprovedPath = ''
+        $item.Selected       = $true
+        $item.IsEditable     = $true
+        $item.IsNativeActive = $false
+        $item.Name           = $name
+        $item.Scope          = 'Custom'
+        $item.WindowsState   = 'Custom Shortcut'
+        $item.Command        = "`"$($dlg.FileName)`""
+        $item.ApprovedPath   = ''
         $script:AppsList.Add($item)
         Commit-CurrentProfile
         Save-ConfigFile
@@ -968,8 +1202,12 @@ $btnSrvAuto.Add_Click({
 
 $btnSrvReload.Add_Click({
     Commit-CurrentProfile
+    $script:BannerDismissed = $false
     Load-WindowsData
     Load-ProfileIntoGrids $script:ActiveProfIdx
+    Update-AppControlLabels
+    $dgApps.Items.Refresh()
+    Refresh-NewItemsBanner
     $txtStatus.Text = 'Lists reloaded from Windows.'
 })
 
@@ -990,59 +1228,15 @@ $btnApplyWindows.Add_Click({
         $script:Config.TimeoutSeconds = $t
     }
 
-    # 1. Create automatic backup before modifying Windows settings
-    Ensure-Backup $false | Out-Null
-
-    # 2. Lock the 'Windows' profile to preserve pre-install configuration
+    # Lock the 'Windows' profile to preserve pre-install configuration
     foreach ($p in $script:Config.Profiles) {
         if ($p.IsWindowsProfile) { $p.Locked = $true }
     }
     $script:Config.BootInstalled = $true
     Save-ConfigFile
 
-    # 3. Collect all apps and services managed across profiles
-    $managedApps = @()
-    $managedSrvs = @()
-    foreach ($p in $script:Config.Profiles) {
-        foreach ($a in @($p.Apps))     { if ($managedApps -notcontains $a.Name) { $managedApps += $a.Name } }
-        foreach ($s in @($p.Services)) { if ($managedSrvs -notcontains $s)      { $managedSrvs += $s } }
-    }
-
-    # 4. Disable managed apps in Windows native autorun (Classic + Store/MSIX)
-    foreach ($a in $script:AppsList) {
-        if ($a.Scope -eq 'Custom') { continue }
-        if ($managedApps -contains $a.Name) {
-            if ($a.Scope -eq 'Store') {
-                Set-ItemProperty -LiteralPath $a.ApprovedPath -Name 'State' -Value 1 -Type DWord -Force
-            } else {
-                Set-ApprovedState $a.ApprovedPath $a.Name $false
-            }
-            $a.WindowsState = 'Disabled'
-        }
-    }
-
-    # 5. Set managed auto-start services to Manual
-    foreach ($s in $script:ServicesList) {
-        if ($s.StartMode -eq 'Auto' -and ($managedSrvs -contains $s.Name)) {
-            Set-Service -Name $s.Name -StartupType Manual -ErrorAction SilentlyContinue
-            $s.StartMode = 'Manual'
-        }
-    }
-
-    # 6. Register boot_manager.bat in Task Scheduler (elevated, battery-enabled)
-    if (Test-Path -LiteralPath $script:BootBat) {
-        Unregister-ScheduledTask -TaskName 'GerenciadorBootPersonalizado' -Confirm:$false -ErrorAction SilentlyContinue
-        $action    = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$($script:BootBat)`""
-        $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-        $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-        $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 0)
-        Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-    } else {
-        [System.Windows.MessageBox]::Show("boot_manager.bat not found in $($script:BaseDir).", 'Warning') | Out-Null
-    }
-
+    Sync-WindowsState $true
     Refresh-ProfileList $script:ActiveProfIdx
-    Update-BackupLabel
     $txtStatus.Text = 'Applied! Backup created, Windows profile locked, and boot_manager.bat installed at logon.'
     [System.Windows.MessageBox]::Show("Installation complete!`n- Original backup saved`n- 'Windows' profile [Locked]`n- boot_manager.bat active on next logon", 'Done') | Out-Null
 })
@@ -1084,9 +1278,13 @@ $btnRestoreBackup.Add_Click({
     $script:Config.BootInstalled = $false
     Save-ConfigFile
 
+    $script:BannerDismissed = $false
     Load-WindowsData
+    Update-AppControlLabels
     Refresh-ProfileList $script:ActiveProfIdx
     Update-BackupLabel
+    Update-ActionUI
+    Refresh-NewItemsBanner
     $txtStatus.Text = "Original backup restored, 'Windows' profile unlocked, and boot task removed."
     [System.Windows.MessageBox]::Show('Original Windows settings restored successfully!', 'Restored') | Out-Null
 })

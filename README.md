@@ -8,7 +8,8 @@ A lightweight, native Windows 11 startup and service manager built entirely with
 - **Lightweight Boot Selector:** At logon, displays a terminal menu with a configurable countdown (default 15s) to launch your chosen profile or enter **Clean Mode** (`0` / `Esc`) without loading extra apps or services.
 - **Classic & Store/MSIX Apps:** Detects startup entries from Registry (`HKCU` / `HKLM` / `WOW6432Node`), Startup folders, Microsoft Store (`AppModel\SystemAppData`), and custom `.exe` / `.lnk` / `.bat` shortcuts.
 - **Windows Services Control (Admin):** Lists third-party and optional services (while protecting core Windows security, network, audio, and input drivers) so you can switch them between `Manual` / `Automatic` or bind them to specific profiles.
-- **Safe Backup & 1-Click Restore:** Uses Windows' native `StartupApproved` mechanism (never deletes Registry entries) and saves `backup_original.json` before applying changes. Clicking **Restore Original & Uninstall** reverts everything and removes the scheduled task.
+- **Safe Incremental Backup & 1-Click Restore:** Uses Windows' native `StartupApproved` mechanism (never deletes Registry entries) and automatically records original states in `backup_original.json` before touching any entry—including apps installed later. Clicking **Restore Original & Uninstall** reverts everything and removes the scheduled task.
+- **One-Click Sync & New App Detection:** Once installed at boot, the **Save & Apply** button automatically syncs profile changes with Windows, and a top banner alerts you whenever a newly installed app is still launching natively via Windows.
 - **Dark / Light Theme:** Instant theme switching persisted in `config.json`.
 
 ## Project Structure
