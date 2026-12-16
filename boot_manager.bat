@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Windows Startup & Boot Manager
+title Windows Boot Manager
 set "BAT_PATH=%~f0"
 set "SCRIPT_DIR=%~dp0"
 
