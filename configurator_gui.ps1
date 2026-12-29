@@ -25,6 +25,7 @@ class ServiceItem {
     [string]$Name
     [string]$DisplayName
     [string]$StartMode
+    [string]$ControlStatus
     [string]$State
 }
 
@@ -256,12 +257,13 @@ function Load-WindowsData {
 
         if ($isExtra -or $isThirdParty) {
             $srv = [ServiceItem]::new()
-            $srv.Selected    = $false
-            $srv.IsEditable  = $true
-            $srv.Name        = $s.Name
-            $srv.DisplayName = $s.DisplayName
-            $srv.StartMode   = $s.StartMode
-            $srv.State       = $s.State
+            $srv.Selected      = $false
+            $srv.IsEditable    = $true
+            $srv.Name          = $s.Name
+            $srv.DisplayName   = $s.DisplayName
+            $srv.StartMode     = $s.StartMode
+            $srv.ControlStatus = if ($s.StartMode -eq 'Auto') { 'Windows (Always Runs)' } elseif ($s.StartMode -eq 'Disabled') { 'Disabled' } else { 'Manual (Off at Boot)' }
+            $srv.State         = $s.State
             $script:ServicesList.Add($srv)
         }
     }
@@ -708,10 +710,11 @@ function Save-ConfigFile {
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="Service" Binding="{Binding Name}" Width="170" IsReadOnly="True"/>
+                                    <DataGridTextColumn Header="Service" Binding="{Binding Name}" Width="160" IsReadOnly="True"/>
                                     <DataGridTextColumn Header="Display Name" Binding="{Binding DisplayName}" Width="*" IsReadOnly="True"/>
-                                    <DataGridTextColumn Header="Start Mode" Binding="{Binding StartMode}" Width="85" IsReadOnly="True"/>
-                                    <DataGridTextColumn Header="Status" Binding="{Binding State}" Width="85" IsReadOnly="True"/>
+                                    <DataGridTextColumn Header="Startup Control" Binding="{Binding ControlStatus}" Width="155" IsReadOnly="True"/>
+                                    <DataGridTextColumn Header="Start Mode" Binding="{Binding StartMode}" Width="75" IsReadOnly="True"/>
+                                    <DataGridTextColumn Header="Status" Binding="{Binding State}" Width="75" IsReadOnly="True"/>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </DockPanel>
@@ -833,20 +836,43 @@ function Disable-NativeApp($app) {
     return $true
 }
 
-function Update-AppControlLabels {
-    $managedNames = @{}
+function Set-ServiceManual($srv) {
+    if ($srv.StartMode -ne 'Auto') { return $false }
+    Set-Service -Name $srv.Name -StartupType Manual -ErrorAction SilentlyContinue
+    if ($?) {
+        $srv.StartMode = 'Manual'
+        return $true
+    }
+    return $false
+}
+
+function Update-ControlLabels {
+    $managedApps = @{}
+    $managedSrvs = @{}
     foreach ($p in $script:Config.Profiles) {
-        foreach ($a in @($p.Apps)) { $managedNames[$a.Name] = $true }
+        foreach ($a in @($p.Apps))     { $managedApps[$a.Name] = $true }
+        foreach ($s in @($p.Services)) { $managedSrvs[$s] = $true }
     }
     foreach ($a in $script:AppsList) {
         if ($a.Scope -eq 'Custom') {
             $a.WindowsState = 'Custom Shortcut'
         } elseif ($a.IsNativeActive) {
             $a.WindowsState = 'Windows (Always Runs)'
-        } elseif ($managedNames.ContainsKey($a.Name)) {
+        } elseif ($managedApps.ContainsKey($a.Name)) {
             $a.WindowsState = 'Boot Manager'
         } else {
             $a.WindowsState = 'Disabled'
+        }
+    }
+    foreach ($s in $script:ServicesList) {
+        if ($s.StartMode -eq 'Auto') {
+            $s.ControlStatus = 'Windows (Always Runs)'
+        } elseif ($s.StartMode -eq 'Disabled') {
+            $s.ControlStatus = 'Disabled'
+        } elseif ($managedSrvs.ContainsKey($s.Name)) {
+            $s.ControlStatus = 'Boot Manager'
+        } else {
+            $s.ControlStatus = 'Manual (Off at Boot)'
         }
     }
 }
@@ -860,15 +886,19 @@ function Refresh-NewItemsBanner {
         $pnlNewItemsBanner.Visibility = 'Collapsed'
         return
     }
-    $activeNative = @($script:AppsList | Where-Object { $_.Scope -ne 'Custom' -and $_.IsNativeActive })
-    if ($activeNative.Count -eq 0) {
+    $activeApps = @($script:AppsList | Where-Object { $_.Scope -ne 'Custom' -and $_.IsNativeActive })
+    $autoSrvs   = @($script:ServicesList | Where-Object { $_.StartMode -eq 'Auto' })
+    $total = $activeApps.Count + $autoSrvs.Count
+    if ($total -eq 0) {
         $pnlNewItemsBanner.Visibility = 'Collapsed'
         return
     }
-    $names = @($activeNative | Select-Object -First 3 | ForEach-Object { $_.Name })
-    $preview = $names -join ', '
-    if ($activeNative.Count -gt 3) { $preview += " (+$($activeNative.Count - 3) more)" }
-    $txtNewItemsBanner.Text = "$($activeNative.Count) Windows startup app(s) still launch natively (even in Clean mode): $preview"
+    $labels = @()
+    foreach ($a in $activeApps) { $labels += $a.Name }
+    foreach ($s in $autoSrvs)   { $labels += "$($s.Name) (Service)" }
+    $preview = (@($labels | Select-Object -First 3)) -join ', '
+    if ($total -gt 3) { $preview += " (+$($total - 3) more)" }
+    $txtNewItemsBanner.Text = "$total Windows startup item(s) still launch natively (even in Clean/Aggressive mode): $preview"
     $pnlNewItemsBanner.Visibility = 'Visible'
 }
 
@@ -893,9 +923,8 @@ function Sync-WindowsState([bool]$registerTask = $false) {
 
     # 4. Set managed auto-start services to Manual
     foreach ($s in $script:ServicesList) {
-        if ($s.StartMode -eq 'Auto' -and $managedSrvs.ContainsKey($s.Name)) {
-            Set-Service -Name $s.Name -StartupType Manual -ErrorAction SilentlyContinue
-            $s.StartMode = 'Manual'
+        if ($managedSrvs.ContainsKey($s.Name)) {
+            Set-ServiceManual $s | Out-Null
         }
     }
 
@@ -913,7 +942,7 @@ function Sync-WindowsState([bool]$registerTask = $false) {
         }
     }
 
-    Update-AppControlLabels
+    Update-ControlLabels
     $dgApps.Items.Refresh()
     $dgServices.Items.Refresh()
     Update-BackupLabel
@@ -1010,7 +1039,7 @@ Load-WindowsData
 Load-Config
 Merge-CustomApps
 
-Update-AppControlLabels
+Update-ControlLabels
 $dgApps.ItemsSource     = $script:AppsList
 $dgServices.ItemsSource = $script:ServicesList
 $txtTimeout.Text        = "$($script:Config.TimeoutSeconds)"
@@ -1049,14 +1078,16 @@ $btnSave.Add_Click({
             Sync-WindowsState $false
             $txtStatus.Text = 'Saved to config.json and synced with Windows.'
         } else {
-            Update-AppControlLabels
+            Update-ControlLabels
             $dgApps.Items.Refresh()
+            $dgServices.Items.Refresh()
             Refresh-NewItemsBanner
             $txtStatus.Text = 'Saved to config.json (run as Admin to sync Windows changes).'
         }
     } else {
-        Update-AppControlLabels
+        Update-ControlLabels
         $dgApps.Items.Refresh()
+        $dgServices.Items.Refresh()
         $txtStatus.Text = 'Settings saved to config.json.'
     }
 })
@@ -1078,10 +1109,16 @@ $btnBannerManage.Add_Click({
             $count++
         }
     }
+    foreach ($s in $script:ServicesList) {
+        if ($s.StartMode -eq 'Auto') {
+            $s.Selected = $true
+            $count++
+        }
+    }
     Commit-CurrentProfile
     Save-ConfigFile
     Sync-WindowsState $false
-    $txtStatus.Text = "Added $count app(s) to '$($prof.Name)' and moved them under Boot Manager control."
+    $txtStatus.Text = "Added $count item(s) to '$($prof.Name)' and moved them under Boot Manager control."
 })
 
 $btnBannerBlock.Add_Click({
@@ -1094,11 +1131,15 @@ $btnBannerBlock.Add_Click({
     foreach ($a in $script:AppsList) {
         if (Disable-NativeApp $a) { $count++ }
     }
-    Update-AppControlLabels
+    foreach ($s in $script:ServicesList) {
+        if (Set-ServiceManual $s) { $count++ }
+    }
+    Update-ControlLabels
     $dgApps.Items.Refresh()
+    $dgServices.Items.Refresh()
     Update-BackupLabel
     Refresh-NewItemsBanner
-    $txtStatus.Text = "Blocked $count app(s) from launching natively in Windows."
+    $txtStatus.Text = "Blocked $count item(s) from launching natively in Windows."
 })
 
 $btnBannerDismiss.Add_Click({
@@ -1177,8 +1218,10 @@ $btnSrvManual.Add_Click({
     Set-Service -Name $sel.Name -StartupType Manual -ErrorAction SilentlyContinue
     if ($?) {
         $sel.StartMode = 'Manual'
+        Update-ControlLabels
         $dgServices.Items.Refresh()
         Update-BackupLabel
+        Refresh-NewItemsBanner
         $txtStatus.Text = "Service '$($sel.Name)' set to Manual."
     } else {
         [System.Windows.MessageBox]::Show("Could not modify '$($sel.Name)'. Run as Administrator.", 'Error') | Out-Null
@@ -1192,8 +1235,10 @@ $btnSrvAuto.Add_Click({
     Set-Service -Name $sel.Name -StartupType Automatic -ErrorAction SilentlyContinue
     if ($?) {
         $sel.StartMode = 'Auto'
+        Update-ControlLabels
         $dgServices.Items.Refresh()
         Update-BackupLabel
+        Refresh-NewItemsBanner
         $txtStatus.Text = "Service '$($sel.Name)' set to Automatic."
     } else {
         [System.Windows.MessageBox]::Show("Could not modify '$($sel.Name)'. Run as Administrator.", 'Error') | Out-Null
@@ -1205,8 +1250,9 @@ $btnSrvReload.Add_Click({
     $script:BannerDismissed = $false
     Load-WindowsData
     Load-ProfileIntoGrids $script:ActiveProfIdx
-    Update-AppControlLabels
+    Update-ControlLabels
     $dgApps.Items.Refresh()
+    $dgServices.Items.Refresh()
     Refresh-NewItemsBanner
     $txtStatus.Text = 'Lists reloaded from Windows.'
 })
@@ -1280,7 +1326,7 @@ $btnRestoreBackup.Add_Click({
 
     $script:BannerDismissed = $false
     Load-WindowsData
-    Update-AppControlLabels
+    Update-ControlLabels
     Refresh-ProfileList $script:ActiveProfIdx
     Update-BackupLabel
     Update-ActionUI
